@@ -560,8 +560,9 @@ def _fill_workbook(wk_end: date, log, use_full_month: bool = False,
             _set(ws, r, 14, a['total_rev'])
             _set(ws, r, 15, b['total_rev'])
             _fml_pct(ws, r, 16, 15, 14)
-            _set(ws, r, 17, a['tpp_rev'])
-            _set(ws, r, 18, b['tpp_rev'])
+            # 2026-12-06 使用者要求：原「3PP(含SA Care)」欄改成 SA Care＋AC 金額比較
+            _set(ws, r, 17, a['sa_rev'] + a['acpp_plus'])
+            _set(ws, r, 18, b['sa_rev'] + b['acpp_plus'])
             _fml_pct(ws, r, 19, 18, 17)
             _fml_rate(ws, r, 20, 5, 14)
             _fml_rate(ws, r, 21, 6, 15)
@@ -603,8 +604,9 @@ def _fill_workbook(wk_end: date, log, use_full_month: bool = False,
             _set(ws, r, 16, a['total_rev'])
             _set(ws, r, 17, b['total_rev'])
             _fml_pct(ws, r, 18, 17, 16)
-            _set(ws, r, 19, a['tpp_rev'])
-            _set(ws, r, 20, b['tpp_rev'])
+            # 2026-12-06 使用者要求：原「3PP(含SA Care)」欄改成 SA Care＋AC 金額比較
+            _set(ws, r, 19, a['sa_rev'] + a['acpp_plus'])
+            _set(ws, r, 20, b['sa_rev'] + b['acpp_plus'])
             _fml_pct(ws, r, 21, 20, 19)
             # 達成率 = 本月總業績 / 本月目標 (Q/B)
             _fml_rate(ws, r, 3, 17, 2)
@@ -640,6 +642,18 @@ def _fill_workbook(wk_end: date, log, use_full_month: bool = False,
     # ── BY店 本週比較 ─────────────────────────────────────────────
     log('填入 BY店 本週比較…')
     ws_wk = wb['BY店 本週比較']
+    def _rename_sa_ac(ws, c0):
+        """範本的「3PP」(含SA Care) 欄表頭改成「SA Care+AC」（日期標籤之後才會補上）"""
+        if ws.cell(2, c0).value == '3PP':
+            ws.cell(2, c0).value = 'SA Care+AC'
+        for c in (c0, c0 + 1):
+            v = ws.cell(3, c).value
+            if isinstance(v, str) and v.startswith('3PP\n'):
+                ws.cell(3, c).value = 'SA Care+AC' + v[3:]
+    for _sn, _c0 in (('BY店 本週比較', 17), ('BY店 月累積', 19),
+                     ('BY店 去年同期', 17), ('BY店 整年同期', 17)):
+        _rename_sa_ac(wb[_sn], _c0)
+
     fill_biz(ws_wk, 4, 'pw', 'wk')
     fill_units(ws_wk, 14, 'pw', 'wk')
     fill_acpp(ws_wk, 23, 'wk');  fill_acpp(ws_wk, 32, 'pw')
@@ -747,6 +761,7 @@ def _fill_workbook(wk_end: date, log, use_full_month: bool = False,
               + [f'{dev} 保固率 {lab}' for dev, lab, _ in AAR_UNIT_COLS])
     for i, h in enumerate(_heads):
         _aar_cell(SPK_ROW - 1, AAR_COL + i, h, (SPK_ROW - 1, 2))
+    ws_misc.row_dimensions[SPK_ROW - 1].height = 32   # 「iPad 保固率 月累積」等標題會換兩行，原列高 17 會切掉
     aar_rows = list(eng.AAR_TO_APR.items())
     for i, (aar, apr) in enumerate(aar_rows):
         rr = SPK_ROW + i
