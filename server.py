@@ -707,13 +707,31 @@ def _fill_workbook(wk_end: date, log, use_full_month: bool = False,
         ws_misc.cell(r, 8).value = pct(wk_m['spk_without'], pw_m['spk_without'])
         ws_misc.cell(r, 9).value = wk_m['spk_without'] - pw_m['spk_without']
 
-    # AAR 轉單 APR 結教育價主機（喇叭表右邊 K~P 欄）
+    # AAR 轉單 APR 結教育價主機（喇叭表右邊 K~X 欄）
     from copy import copy as _copy
     SPK_ROW = 13                       # 喇叭表第一個門市列
     AAR_COL = 11
     aar_home = eng.emp_home_store(df_cy, wk_end)
-    aar_wk  = eng.aar_edu_units(df_cy, WK_START, wk_end, aar_home)
-    aar_mtd = eng.aar_edu_units(df_cy, MTD_START, MTD_END, aar_home)
+    aar_wk  = eng.aar_edu_units(df_cy, WK_START, wk_end, aar_home, sa_codes)
+    aar_mtd = eng.aar_edu_units(df_cy, MTD_START, MTD_END, aar_home, sa_codes)
+    # 年累積：逐月用「該月底往前 90 天」判主掛門市再加總，年中調店的人才不會整年算錯店
+    aar_ytd = {a: {'iPad': 0, 'Mac': 0, 'iPad_w': 0, 'Mac_w': 0, 'stores': {}, 'emps': {}}
+               for a in eng.AAR_TO_APR}
+    _ms = YTD_S_CY
+    while _ms <= YTD_E_CY:
+        _me = min(date(_ms.year + _ms.month // 12, _ms.month % 12 + 1, 1) - timedelta(days=1), YTD_E_CY)
+        _res = eng.aar_edu_units(df_cy, _ms, _me, eng.emp_home_store(df_cy, _me), sa_codes)
+        for a, v in _res.items():
+            for k in ('iPad', 'Mac', 'iPad_w', 'Mac_w'):
+                aar_ytd[a][k] += v[k]
+            for k in ('stores', 'emps'):
+                for _s, _n in v[k].items():
+                    aar_ytd[a][k][_s] = aar_ytd[a][k].get(_s, 0) + _n
+        _ms = _me + timedelta(days=1)
+    AAR_PERIODS = [('本週', aar_wk), ('月累積', aar_mtd), ('年累積', aar_ytd)]
+    # 欄位：門市2欄＋台數(iPad×3、Mac×3)＋保固率(iPad×3、Mac×3)
+    AAR_UNIT_COLS = [(dev, lab, res) for dev in ('iPad', 'Mac') for lab, res in AAR_PERIODS]
+    NU = len(AAR_UNIT_COLS)
 
     def _aar_cell(r, c, value, style_rc):
         cell = ws_misc.cell(r, c)
@@ -723,33 +741,43 @@ def _fill_workbook(wk_end: date, log, use_full_month: bool = False,
 
     _aar_cell(SPK_ROW - 2, AAR_COL, 'AAR轉單教育價主機', (SPK_ROW - 2, 1))
     ws_misc.merge_cells(start_row=SPK_ROW - 2, start_column=AAR_COL,
-                        end_row=SPK_ROW - 2, end_column=AAR_COL + 5)
-    for i, h in enumerate(['AAR門市', '結帳門市',
-                           'iPad 本週', 'iPad 月累積', 'Mac 本週', 'Mac 月累積']):
+                        end_row=SPK_ROW - 2, end_column=AAR_COL + 1 + 2 * NU)
+    _heads = (['AAR門市', '結帳門市']
+              + [f'{dev} {lab}' for dev, lab, _ in AAR_UNIT_COLS]
+              + [f'{dev} 保固率 {lab}' for dev, lab, _ in AAR_UNIT_COLS])
+    for i, h in enumerate(_heads):
         _aar_cell(SPK_ROW - 1, AAR_COL + i, h, (SPK_ROW - 1, 2))
     aar_rows = list(eng.AAR_TO_APR.items())
     for i, (aar, apr) in enumerate(aar_rows):
         rr = SPK_ROW + i
         _aar_cell(rr, AAR_COL,     eng.STORES[aar], (SPK_ROW, 1))
         _cnt = {}
-        for _res in (aar_wk[aar], aar_mtd[aar]):
-            for _s, _n in _res['stores'].items():
+        for _lab, _r in AAR_PERIODS:
+            for _s, _n in _r[aar]['stores'].items():
                 _cnt[_s] = _cnt.get(_s, 0) + _n
         _names = [eng.STORES[_s] for _s in sorted(_cnt, key=lambda k: -_cnt[k]) if _cnt[_s]]
         _aar_cell(rr, AAR_COL + 1, '、'.join(_names) or eng.STORES[apr], (SPK_ROW, 1))
-        for j, v in enumerate([aar_wk[aar]['iPad'], aar_mtd[aar]['iPad'],
-                               aar_wk[aar]['Mac'],  aar_mtd[aar]['Mac']]):
-            _aar_cell(rr, AAR_COL + 2 + j, v, (SPK_ROW, 2))
-        log(f'  AAR {eng.STORES[aar]}→{"、".join(_names) or eng.STORES[apr]}：本週 iPad {aar_wk[aar]["iPad"]} Mac {aar_wk[aar]["Mac"]}'
-            f'｜月累積 iPad {aar_mtd[aar]["iPad"]} Mac {aar_mtd[aar]["Mac"]}'
-            f'｜月累積經手人 {aar_mtd[aar]["emps"] or "無"} 結帳店 {aar_mtd[aar]["stores"] or "無"}')
+        for j, (dev, lab, res) in enumerate(AAR_UNIT_COLS):
+            _aar_cell(rr, AAR_COL + 2 + j, res[aar][dev], (SPK_ROW, 2))
+            # 保固搭售率＝同張轉單的 ACPP+＋SACare 件數 ÷ 對應台數格（公式，分子寫在公式裡）
+            c = AAR_COL + 2 + NU + j
+            _aar_cell(rr, c, f'=IFERROR({res[aar][dev + "_w"]}/{_gcl(AAR_COL + 2 + j)}{rr},"-")',
+                      (SPK_ROW, 2))
+            ws_misc.cell(rr, c).number_format = '0%'
+        for lab, res in AAR_PERIODS:
+            log(f'  AAR {eng.STORES[aar]} {lab}：iPad {res[aar]["iPad"]}（保固 {res[aar]["iPad_w"]}）'
+                f' Mac {res[aar]["Mac"]}（保固 {res[aar]["Mac_w"]}）'
+                f'｜經手人 {res[aar]["emps"] or "無"} 結帳店 {res[aar]["stores"] or "無"}')
     tr = SPK_ROW + len(aar_rows)
     tot_style = (SPK_ROW + len(STORE_CODES), 2)
     _aar_cell(tr, AAR_COL, 'Total', (SPK_ROW + len(STORE_CODES), 1))
     _aar_cell(tr, AAR_COL + 1, None, tot_style)
-    for j in range(4):
+    for j, (dev, lab, res) in enumerate(AAR_UNIT_COLS):
         c = AAR_COL + 2 + j; L = _gcl(c)
         _aar_cell(tr, c, f'=SUM({L}{SPK_ROW}:{L}{tr - 1})', tot_style)
+        num = '+'.join(str(res[a][dev + '_w']) for a, _ in aar_rows)
+        _aar_cell(tr, c + NU, f'=IFERROR(({num})/{L}{tr},"-")', tot_style)
+        ws_misc.cell(tr, c + NU).number_format = '0%'
     for ri, code in enumerate(rows_stores):
         r = 23 + ri; pw_m = MISC_PW[code]; wk_m = MISC_WK[code]
         ws_misc.cell(r,  2).value = pw_m['iphone_host'];     ws_misc.cell(r, 12).value = wk_m['iphone_host']

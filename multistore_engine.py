@@ -764,9 +764,15 @@ def emp_home_store(df: pd.DataFrame, end: date, days: int = AAR_HOME_DAYS) -> di
 
 
 def aar_edu_units(df: pd.DataFrame, start: date, end: date,
-                  home: dict[str, str]) -> dict[str, dict]:
-    """回傳 {AAR店: {'iPad': n, 'Mac': n, 'stores': {結帳店: 台數}, 'emps': {員工: 台數}}}"""
-    out = {aar: {'iPad': 0, 'Mac': 0, 'stores': {}, 'emps': {}} for aar in AAR_TO_APR}
+                  home: dict[str, str], sa_codes: set[str]) -> dict[str, dict]:
+    """回傳 {AAR店: {'iPad': n, 'Mac': n, 'iPad_w': n, 'Mac_w': n,
+                     'stores': {結帳店: 台數}, 'emps': {員工: 台數}}}
+
+    iPad_w / Mac_w＝保固台數：同一張轉單（地點＋單據）裡的 ACPP+ ＋ SACare 淨件數，
+    品類對應同 calc_store_metrics（ACPP 名稱含 ipad/mac、SACare 用 C6_SA）。
+    """
+    out = {aar: {'iPad': 0, 'Mac': 0, 'iPad_w': 0, 'Mac_w': 0, 'stores': {}, 'emps': {}}
+           for aar in AAR_TO_APR}
     d = filter_period(df, start, end)
     if d.empty:
         return out
@@ -778,6 +784,10 @@ def aar_edu_units(df: pd.DataFrame, start: date, end: date,
         for c in ('iPad', 'Mac'):
             r[c] = _net_units(d, m & _edu_cat_mask(d, c))
         g = d[m & host]
+        docs = set(g[['地點代碼', '單據代碼']].itertuples(index=False, name=None))
+        dd = d[pd.Series(list(zip(d['地點代碼'], d['單據代碼'])), index=d.index).isin(docs)]
+        r['iPad_w'] = acpp_units_by_device(dd, 'ipad') + sacare_units(dd, C6_SA['ipad'], sa_codes)
+        r['Mac_w'] = acpp_units_by_device(dd, 'mac') + sacare_units(dd, C6_SA['cpu'], sa_codes)
         allrows = pd.Series(True, index=g.index)
         r['stores'] = {k: _net_units(x, allrows[x.index]) for k, x in g.groupby('地點代碼')}
         r['emps'] = {k: _net_units(x, allrows[x.index]) for k, x in g.groupby('員工代碼')}
